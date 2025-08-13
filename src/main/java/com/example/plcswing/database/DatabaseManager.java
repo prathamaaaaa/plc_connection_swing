@@ -1,4 +1,4 @@
-package com.example.plcswing;
+package com.example.plcswing.database;
 
 import java.sql.*;
 

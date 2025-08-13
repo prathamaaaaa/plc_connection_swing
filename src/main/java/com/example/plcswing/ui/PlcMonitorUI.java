@@ -1,11 +1,17 @@
-package com.example.plcswing;
+package com.example.plcswing.ui;
 
 import javax.swing.*;
+
+import com.example.plcswing.controller.PlcReader;
+
 import java.awt.*;
 
 public class PlcMonitorUI {
     private JFrame frame;
-
+ // Write tab fields
+    private JComboBox<String> writeAreaComboBox;
+    private JTextField writeDbNumberField;
+  
     // Read tab fields
     private JTextField ipField, rackField, slotField, dbField, startAddrField;
     private JButton connectButton, stopButton;
@@ -53,10 +59,27 @@ public class PlcMonitorUI {
         tabbedPane.addTab("Read", readPanel);
 
         // === Write tab ===
+     // === Write tab ===
         JPanel writePanel = new JPanel(new GridBagLayout());
         y = 0;
+
+        // ✅ 1. Area selection (M, Q, I, DB)
+        String[] areas = {"M", "Q", "I", "DB"};
+        writeAreaComboBox = new JComboBox<>(areas);
+        gbc.gridx = 0;
+        gbc.gridy = y;
+        writePanel.add(new JLabel("Area:"), gbc);
+        gbc.gridx = 1;
+        writePanel.add(writeAreaComboBox, gbc);
+        y++;
+
+        // ✅ 2. DB Number field (default 1)
+        writeDbNumberField = addField(writePanel, "DB Number:", "1", y++, gbc);
+
+        // Existing fields:
         writeOffsetField = addField(writePanel, "Offset (byte):", "0", y++, gbc);
 
+        // Type combo
         gbc.gridx = 0;
         gbc.gridy = y;
         writePanel.add(new JLabel("Type:"), gbc);
@@ -69,6 +92,7 @@ public class PlcMonitorUI {
         writeBitIndexField = addField(writePanel, "Bit Index (0-7):", "", y++, gbc);
         writeValueField = addField(writePanel, "Value:", "", y++, gbc);
 
+        // Write button
         writeButton = new JButton("Write Value");
         gbc.gridx = 0;
         gbc.gridy = y++;
@@ -78,6 +102,7 @@ public class PlcMonitorUI {
         gbc.gridwidth = 1;
         gbc.anchor = GridBagConstraints.WEST;
 
+        // Button action
         writeButton.addActionListener(e -> writeValueToPlc());
 
         tabbedPane.addTab("Write", writePanel);
@@ -136,13 +161,59 @@ public class PlcMonitorUI {
         updateStatus("Stopped continuous read.");
     }
 
+//    private void writeValueToPlc() {
+//        try {
+//            String ip = ipField.getText();
+//            int rack = Integer.parseInt(rackField.getText());
+//            int slot = Integer.parseInt(slotField.getText());
+//            int db = Integer.parseInt(dbField.getText());
+//            int start = Integer.parseInt(startAddrField.getText());
+//
+//            int offset = Integer.parseInt(writeOffsetField.getText());
+//            String type = (String) writeTypeComboBox.getSelectedItem();
+//            String valueStr = writeValueField.getText().trim();
+//
+//            Integer bitIndex = null;
+//            if ("BOOL".equalsIgnoreCase(type)) {
+//                String bitIndexStr = writeBitIndexField.getText().trim();
+//                if (bitIndexStr.isEmpty()) {
+//                    updateStatus("Bit index required for BOOL type");
+//                    return;
+//                }
+//                bitIndex = Integer.parseInt(bitIndexStr);
+//                if (bitIndex < 0 || bitIndex > 7) {
+//                    updateStatus("Bit index must be between 0 and 7");
+//                    return;
+//                }
+//            }
+//
+//            reader.writeToPlc(ip, rack, slot, db, start, offset, type, valueStr, bitIndex);
+//            updateStatus("Write command sent: type=" + type + ", offset=" + offset +
+//                    ", value=" + valueStr + (bitIndex != null ? ", bit " + bitIndex : ""));
+//        } catch (NumberFormatException ex) {
+//            updateStatus("Invalid input: " + ex.getMessage());
+//        } catch (Exception ex) {
+//            updateStatus("Write error: " + ex.getMessage());
+//        }
+//    }
+
+    
     private void writeValueToPlc() {
         try {
             String ip = ipField.getText();
             int rack = Integer.parseInt(rackField.getText());
             int slot = Integer.parseInt(slotField.getText());
-            int db = Integer.parseInt(dbField.getText());
-            int start = Integer.parseInt(startAddrField.getText());
+
+            String area = (String) writeAreaComboBox.getSelectedItem();
+            int dbNum = 0;
+            if ("DB".equalsIgnoreCase(area)) {
+                String dbNumberStr = writeDbNumberField.getText().trim();
+                if (dbNumberStr.isEmpty()) {
+                    updateStatus("DB Number required for DB area");
+                    return;
+                }
+                dbNum = Integer.parseInt(dbNumberStr);
+            }
 
             int offset = Integer.parseInt(writeOffsetField.getText());
             String type = (String) writeTypeComboBox.getSelectedItem();
@@ -162,9 +233,11 @@ public class PlcMonitorUI {
                 }
             }
 
-            reader.writeToPlc(ip, rack, slot, db, start, offset, type, valueStr, bitIndex);
-            updateStatus("Write command sent: type=" + type + ", offset=" + offset +
-                    ", value=" + valueStr + (bitIndex != null ? ", bit " + bitIndex : ""));
+            reader.writeToPlc(ip, rack, slot, area, offset, type, valueStr, bitIndex, dbNum);
+            updateStatus("Write command sent: area=" + area + ", type=" + type + ", offset=" + offset +
+                    ", value=" + valueStr + (bitIndex != null ? ", bit " + bitIndex : "") +
+                    (dbNum > 0 ? ", db " + dbNum : ""));
+
         } catch (NumberFormatException ex) {
             updateStatus("Invalid input: " + ex.getMessage());
         } catch (Exception ex) {

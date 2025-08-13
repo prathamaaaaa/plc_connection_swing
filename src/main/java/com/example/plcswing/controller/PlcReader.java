@@ -1,10 +1,15 @@
 
-package com.example.plcswing;
+package com.example.plcswing.controller;
 
+import com.example.plcswing.database.DatabaseManager;
+import com.example.plcswing.model.PlcDataField;
+import com.example.plcswing.ui.PlcMonitorUI;
 import com.github.s7connector.api.DaveArea;
 import com.github.s7connector.api.S7Connector;
 import com.github.s7connector.api.factory.S7ConnectorFactory;
 
+import javax.swing.JComboBox;
+import javax.swing.JTextField;
 import javax.swing.SwingUtilities;
 import java.io.BufferedReader;
 import java.io.FileReader;
@@ -14,188 +19,348 @@ import java.util.ArrayList;
 import java.util.List;
 
 public class PlcReader {
+	private JComboBox<String> writeAreaComboBox;
+	private JTextField writeDbNumberField;
 
-    private static final boolean USE_SIMULATION = true;
-    private volatile boolean running = false;
-    private final DatabaseManager dbManager = new DatabaseManager();
+	private static final boolean USE_SIMULATION = false;
+	private volatile boolean running = false;
+	private final DatabaseManager dbManager = new DatabaseManager();
 
-    private List<PlcDataField> fieldMap = new ArrayList<>();
+	private List<PlcDataField> fieldMap = new ArrayList<>();
 
-    public PlcReader() {
-        loadFieldsFromCSV("plc_field_map.csv");
-    }
+	private byte[] simulateData(PlcDataField field) {
+		int length = field.length();
+		byte[] data = new byte[length];
 
-    private void loadFieldsFromCSV(String filePath) {
-        try (BufferedReader reader = new BufferedReader(new FileReader(filePath))) {
-            String line;
-            while ((line = reader.readLine()) != null) {
-                if (line.trim().isEmpty() || line.startsWith("#")) continue;
-                String[] parts = line.split(",");
-                if (parts[0].equalsIgnoreCase("Offset")) continue; // Skip header
-                int offset = Integer.parseInt(parts[0].trim());
-                String type = parts[1].trim();
-                int bitIndex = parts.length > 2 ? Integer.parseInt(parts[2].trim()) : -1;
-                fieldMap.add(new PlcDataField(offset, type, bitIndex));
-            }
-        } catch (Exception e) {
-            e.printStackTrace();
-            System.err.println("Failed to load CSV: " + e.getMessage());
-        }
-    }
+		switch (field.type.toUpperCase()) {
+		case "INT":
+			ByteBuffer.wrap(data).order(ByteOrder.BIG_ENDIAN).putShort((short) 1234);
+			break;
+		case "DINT":
+			ByteBuffer.wrap(data).order(ByteOrder.BIG_ENDIAN).putInt(56789);
+			break;
+		case "REAL":
+			ByteBuffer.wrap(data).order(ByteOrder.BIG_ENDIAN).putFloat(3.14f);
+			break;
+		case "LREAL":
+			ByteBuffer.wrap(data).order(ByteOrder.BIG_ENDIAN).putDouble(123.456);
+			break;
+		case "BOOL":
+			// Set a pattern where bit at bitIndex is set
+			data[0] = 0;
+			if (field.bitIndex >= 0 && field.bitIndex < 8) {
+				data[0] = (byte) (1 << field.bitIndex);
+			}
+			break;
+		case "BYTE":
+		case "SINT":
+			data[0] = (byte) 0xAB;
+			break;
+		default:
+			// Leave zeros for unsupported or unknown types
+			break;
+		}
+
+		return data;
+	}
+
+	public PlcReader() {
+		loadFieldsFromCSV("plc_field_map.csv");
+	}
+
+//    private void loadFieldsFromCSV(String filePath) {
+//        try (BufferedReader reader = new BufferedReader(new FileReader(filePath))) {
+//            String line;
+//            while ((line = reader.readLine()) != null) {
+//                if (line.trim().isEmpty() || line.startsWith("#")) continue;
+//                String[] parts = line.split(",");
+//                if (parts[0].equalsIgnoreCase("Offset")) continue; // Skip header
+//                int offset = Integer.parseInt(parts[0].trim());
+//                String type = parts[1].trim();
+//                int bitIndex = parts.length > 2 ? Integer.parseInt(parts[2].trim()) : -1;
+//                fieldMap.add(new PlcDataField(offset, type, bitIndex));
+//            }
+//        } catch (Exception e) {
+//            e.printStackTrace();
+//            System.err.println("Failed to load CSV: " + e.getMessage());
+//        }
+//    }
+	private void loadFieldsFromCSV(String filePath) {
+	    try (BufferedReader reader = new BufferedReader(new FileReader(filePath))) {
+	        String line;
+	        while ((line = reader.readLine()) != null) {
+	            if (line.trim().isEmpty() || line.startsWith("#") || line.startsWith("Area") || line.startsWith("Offset")) {
+	                // Skip header or comment lines
+	                continue;
+	            }
+
+	            String[] parts = line.split(",");
+	            String area = parts[0].trim();
+
+	            // Optionally, also check if area is a valid area string (M, Q, I, DB)
+	            if (!area.equalsIgnoreCase("M") && !area.equalsIgnoreCase("Q") && !area.equalsIgnoreCase("I") && !area.equalsIgnoreCase("DB")) {
+	                // Skip invalid lines that might be headers or malformed
+	                continue;
+	            }
+
+	            int offset = Integer.parseInt(parts[1].trim());
+	            String type = parts[2].trim();
+	            int bitIndex = parts.length > 3 && !parts[3].trim().isEmpty() ? Integer.parseInt(parts[3].trim()) : -1;
+	            int dbNum = (area.equalsIgnoreCase("DB") && parts.length > 4 && !parts[4].trim().isEmpty()) ? Integer.parseInt(parts[4].trim()) : 0;
+
+	            fieldMap.add(new PlcDataField(area, offset, type, bitIndex, dbNum));
+	        }
+	    } catch (Exception e) {
+	        e.printStackTrace();
+	        System.err.println("Failed to load CSV: " + e.getMessage());
+	    }
+	}
 
 
-    public void startContinuousRead(String ip, int rack, int slot, int db, int start, PlcMonitorUI ui, int intervalMillis) {
-        if (running) return;
-        running = true;
+	private DaveArea mapArea(String areaStr) {
+		return switch (areaStr.toUpperCase()) {
+		case "M" -> DaveArea.FLAGS;
+		case "Q" -> DaveArea.OUTPUTS;
+		case "I" -> DaveArea.INPUTS;
+		case "DB" -> DaveArea.DB;
+		default -> throw new IllegalArgumentException("Unknown area: " + areaStr);
+		};
+	}
 
-        Thread t = new Thread(() -> {
-            while (running) {
-                readOnce(ip, rack, slot, db, start, ui);
-                try {
-                    Thread.sleep(intervalMillis);
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    break;
-                }
-            }
-        });
+	public void startContinuousRead(String ip, int rack, int slot, int db, int start, PlcMonitorUI ui,
+			int intervalMillis) {
+		if (running)
+			return;
+		running = true;
 
-        t.setDaemon(true);
-        t.start();
-    }
+		Thread t = new Thread(() -> {
+			while (running) {
+				readOnce(ip, rack, slot, db, start, ui);
+				try {
+					Thread.sleep(intervalMillis);
+				} catch (InterruptedException e) {
+					Thread.currentThread().interrupt();
+					break;
+				}
+			}
+		});
 
-    public void stopReading() {
-        running = false;
-    }
+		t.setDaemon(true);
+		t.start();
+	}
 
-    public void readOnce(String ip, int rack, int slot, int db, int start, PlcMonitorUI ui) {
+	public void stopReading() {
+		running = false;
+	}
 
-        try (S7Connector connector = USE_SIMULATION ? null :
-                S7ConnectorFactory.buildTCPConnector()
-                        .withHost(ip)
-                        .withRack(rack)
-                        .withSlot(slot)
-                        .build()) {
+	public void readOnce(String ip, int rack, int slot, int db, int start, PlcMonitorUI ui) {
+		try (S7Connector connector = USE_SIMULATION ? null
+				: S7ConnectorFactory.buildTCPConnector().withHost(ip).withRack(rack).withSlot(slot).build()) {
 
-            int totalBytes = fieldMap.stream().mapToInt(f -> f.offset + f.length()).max().orElse(32);
-//            byte[] data = USE_SIMULATION ? new byte[totalBytes] :
-//                    connector.read(DaveArea.DB, db, totalBytes, start);
+			StringBuilder output = new StringBuilder("Parsed values:\n");
 
-            byte[] data;
-            if (USE_SIMULATION) {
-                data = new byte[totalBytes];
+			for (PlcDataField field : fieldMap) {
+				try {
+					DaveArea area = mapArea(field.area);
+					int dbNumber = (area == DaveArea.DB) ? field.dbNumber : 0;
+					byte[] raw = USE_SIMULATION ? simulateData(field)
+							: connector.read(area, dbNumber, field.length(), field.offset);
 
-                ByteBuffer.wrap(data, 0, 2).order(ByteOrder.BIG_ENDIAN).putShort((short) 1234); 
-                ByteBuffer.wrap(data, 2, 4).order(ByteOrder.BIG_ENDIAN).putInt(56789);        
-                ByteBuffer.wrap(data, 6, 4).order(ByteOrder.BIG_ENDIAN).putFloat(3.14f);     
-                data[10] = (byte) 0b00000011;
-                
-                
-            } else {
-                data = connector.read(DaveArea.DB, db, totalBytes, start);
-            }
+					String valueStr = switch (field.type.toUpperCase()) {
+					case "INT" -> Short.toString(ByteBuffer.wrap(raw).order(ByteOrder.BIG_ENDIAN).getShort());
+					case "DINT" -> Integer.toString(ByteBuffer.wrap(raw).order(ByteOrder.BIG_ENDIAN).getInt());
+					case "REAL" -> Float.toString(ByteBuffer.wrap(raw).order(ByteOrder.BIG_ENDIAN).getFloat());
+					case "LREAL" -> Double.toString(ByteBuffer.wrap(raw).order(ByteOrder.BIG_ENDIAN).getDouble());
+					case "SINT", "BYTE" -> Integer.toString(raw[0] & 0xFF);
+					case "BOOL" -> {
+						int mask = 1 << field.bitIndex;
+						boolean bit = (raw[0] & mask) != 0;
+						yield Boolean.toString(bit);
+					}
+					default -> "Unsupported";
+					};
 
-            StringBuilder output = new StringBuilder("Parsed values:\n");
+					output.append(field.area).append(field.area.equalsIgnoreCase("DB") ? field.dbNumber : "")
+							.append(" Offset ").append(field.offset).append(" [").append(field.type).append("]")
+							.append((field.bitIndex >= 0) ? " Bit " + field.bitIndex : "").append(": ").append(valueStr)
+							.append("\n");
 
-            for (PlcDataField field : fieldMap) {
-                try {
-                    String valueStr = switch (field.type.toUpperCase()) {
-                        case "INT" -> Short.toString(ByteBuffer.wrap(data, field.offset, 2).order(ByteOrder.BIG_ENDIAN).getShort());
-                        case "DINT" -> Integer.toString(ByteBuffer.wrap(data, field.offset, 4).order(ByteOrder.BIG_ENDIAN).getInt());
-                        case "REAL" -> Float.toString(ByteBuffer.wrap(data, field.offset, 4).order(ByteOrder.BIG_ENDIAN).getFloat());
-                        case "LREAL" -> Double.toString(ByteBuffer.wrap(data, field.offset, 8).order(ByteOrder.BIG_ENDIAN).getDouble());
-                        case "SINT", "BYTE" -> Integer.toString(data[field.offset] & 0xFF);
-                        case "BOOL" -> {
-                            int mask = 1 << field.bitIndex;
-                            boolean bit = (data[field.offset] & mask) != 0;
-                            yield Boolean.toString(bit);
-                        }
-                        default -> "Unsupported";
-                    };
+					dbManager.insertParsedValue(ip, field.offset, field.type, valueStr, field.bitIndex);
 
-                    output.append("Offset ").append(field.offset)
-                          .append(" [").append(field.type).append("]")
-                          .append(field.bitIndex >= 0 ? " Bit " + field.bitIndex : "")
-                          .append(": ").append(valueStr).append("\n");
+				} catch (Exception e) {
+					output.append("Error reading ").append(field.area).append(" offset ").append(field.offset)
+							.append(": ").append(e.getMessage()).append("\n");
+				}
+			}
 
-                    dbManager.insertParsedValue(ip, field.offset, field.type, valueStr, field.bitIndex);
+			ui.updateStatus(output.toString());
+			System.out.println(output);
 
-                } catch (Exception e) {
-                    output.append("Error reading offset ").append(field.offset).append(": ").append(e.getMessage()).append("\n");
-                }
-            }
+		} catch (Exception e) {
+			ui.updateStatus("Error: " + e.getMessage());
+			e.printStackTrace();
+		}
+	}
 
-            ui.updateStatus(output.toString());
-            System.out.println(output);
+	public void writeToPlc(String ip, int rack, int slot, String areaStr,
+            int offset, String type, Object value,
+            Integer bitIndex, Integer dbNum)
+	{
+		try (S7Connector connector = S7ConnectorFactory.buildTCPConnector().withHost(ip).withRack(rack).withSlot(slot)
+				.build()) {
 
-        } catch (Exception e) {
-            ui.updateStatus("Error: " + e.getMessage());
-            e.printStackTrace();
-        }
-    }
+			DaveArea area = mapArea(areaStr);
+			int targetDb = (area == DaveArea.DB) ? dbNum : 0;
 
-    public void writeToPlc(String ip, int rack, int slot, int db, int start, int offset, String type, Object value, Integer bitIndex) {
-        try (S7Connector connector = S7ConnectorFactory.buildTCPConnector()
-                .withHost(ip)
-                .withRack(rack)
-                .withSlot(slot)
-                .build()) {
+			byte[] writeBuffer;
+			switch (type.toUpperCase()) {
+			case "INT" -> writeBuffer = ByteBuffer.allocate(2).order(ByteOrder.BIG_ENDIAN)
+					.putShort((short) Integer.parseInt(value.toString())).array();
+			case "DINT" -> writeBuffer = ByteBuffer.allocate(4).order(ByteOrder.BIG_ENDIAN)
+					.putInt(Integer.parseInt(value.toString())).array();
+			case "REAL" -> writeBuffer = ByteBuffer.allocate(4).order(ByteOrder.BIG_ENDIAN)
+					.putFloat(Float.parseFloat(value.toString())).array();
+			case "LREAL" -> writeBuffer = ByteBuffer.allocate(8).order(ByteOrder.BIG_ENDIAN)
+					.putDouble(Double.parseDouble(value.toString())).array();
+			case "SINT", "BYTE" -> writeBuffer = new byte[] { (byte) Integer.parseInt(value.toString()) };
+			case "BOOL" -> {
+				byte[] original = connector.read(area, targetDb, 1, offset);
+				byte b = original[0];
+				int mask = 1 << bitIndex;
+				boolean boolVal = Boolean.parseBoolean(value.toString());
+				if (boolVal)
+					b |= mask;
+				else
+					b &= ~mask;
+				writeBuffer = new byte[] { b };
+			}
+			default -> throw new IllegalArgumentException("Unsupported type: " + type);
+			}
 
-            byte[] writeBuffer;
+			connector.write(area, targetDb, offset, writeBuffer);
+			System.out.println("Write successful to " + areaStr + " offset " + offset + " value: " + value);
 
-            switch (type.toUpperCase()) {
-                case "INT" -> {
-                    writeBuffer = ByteBuffer.allocate(2).order(ByteOrder.BIG_ENDIAN).putShort((short) Integer.parseInt(value.toString())).array();
-                }
-                case "DINT" -> {
-                    writeBuffer = ByteBuffer.allocate(4).order(ByteOrder.BIG_ENDIAN).putInt(Integer.parseInt(value.toString())).array();
-                }
-                case "REAL" -> {
-                    writeBuffer = ByteBuffer.allocate(4).order(ByteOrder.BIG_ENDIAN).putFloat(Float.parseFloat(value.toString())).array();
-                }
-                case "LREAL" -> {
-                    writeBuffer = ByteBuffer.allocate(8).order(ByteOrder.BIG_ENDIAN).putDouble(Double.parseDouble(value.toString())).array();
-                }
-                case "SINT", "BYTE" -> {
-                    writeBuffer = new byte[]{(byte) Integer.parseInt(value.toString())};
-                }
-                case "BOOL" -> {
-                    byte[] original = connector.read(DaveArea.DB, db, 1, offset);
-                    byte b = original[0];
-                    int mask = 1 << bitIndex;
-                    boolean boolVal = Boolean.parseBoolean(value.toString());
-                    if (boolVal) {
-                        b |= mask;
-                    } else {
-                        b &= ~mask;
-                    }
-                    writeBuffer = new byte[]{b};
-                }
-                default -> throw new IllegalArgumentException("Unsupported type: " + type);
-            }
+		} catch (Exception e) {
+			System.err.println("Error writing to PLC: " + e.getMessage());
+			e.printStackTrace();
+		}
+	}
 
-            connector.write(DaveArea.DB, db, offset, writeBuffer);
-            System.out.println("Write successful at offset " + offset + " with value: " + value);
+//    public void readOnce(String ip, int rack, int slot, int db, int start, PlcMonitorUI ui) {
+//
+//        try (S7Connector connector = USE_SIMULATION ? null :
+//                S7ConnectorFactory.buildTCPConnector()
+//                        .withHost(ip)
+//                        .withRack(rack)
+//                        .withSlot(slot)
+//                        .build()) {
+//
+//            int totalBytes = fieldMap.stream().mapToInt(f -> f.offset + f.length()).max().orElse(32);
+////            byte[] data = USE_SIMULATION ? new byte[totalBytes] :
+////                    connector.read(DaveArea.DB, db, totalBytes, start);
+//
+//            byte[] data;
+//            if (USE_SIMULATION) {
+//                data = new byte[totalBytes];
+//
+//                ByteBuffer.wrap(data, 0, 2).order(ByteOrder.BIG_ENDIAN).putShort((short) 1234); 
+//                ByteBuffer.wrap(data, 2, 4).order(ByteOrder.BIG_ENDIAN).putInt(56789);        
+//                ByteBuffer.wrap(data, 6, 4).order(ByteOrder.BIG_ENDIAN).putFloat(3.14f);     
+//                data[10] = (byte) 0b00000011;
+//                
+//                
+//            } else {
+//                data = connector.read(DaveArea.FLAGS, db, totalBytes, start);
+//            }
+//
+//            StringBuilder output = new StringBuilder("Parsed values:\n");
+//
+//            for (PlcDataField field : fieldMap) {
+//                try {
+//                    String valueStr = switch (field.type.toUpperCase()) {
+//                        case "INT" -> Short.toString(ByteBuffer.wrap(data, field.offset, 2).order(ByteOrder.BIG_ENDIAN).getShort());
+//                        case "DINT" -> Integer.toString(ByteBuffer.wrap(data, field.offset, 4).order(ByteOrder.BIG_ENDIAN).getInt());
+//                        case "REAL" -> Float.toString(ByteBuffer.wrap(data, field.offset, 4).order(ByteOrder.BIG_ENDIAN).getFloat());
+//                        case "LREAL" -> Double.toString(ByteBuffer.wrap(data, field.offset, 8).order(ByteOrder.BIG_ENDIAN).getDouble());
+//                        case "SINT", "BYTE" -> Integer.toString(data[field.offset] & 0xFF);
+//                        case "BOOL" -> {
+//                            int mask = 1 << field.bitIndex;
+//                            boolean bit = (data[field.offset] & mask) != 0;
+//                            yield Boolean.toString(bit);
+//                        }
+//                        default -> "Unsupported";
+//                    };
+//
+//                    output.append("Offset ").append(field.offset)
+//                          .append(" [").append(field.type).append("]")
+//                          .append(field.bitIndex >= 0 ? " Bit " + field.bitIndex : "")
+//                          .append(": ").append(valueStr).append("\n");
+//
+//                    dbManager.insertParsedValue(ip, field.offset, field.type, valueStr, field.bitIndex);
+//
+//                } catch (Exception e) {
+//                    output.append("Error reading offset ").append(field.offset).append(": ").append(e.getMessage()).append("\n");
+//                }
+//            }
+//
+//            ui.updateStatus(output.toString());
+//            System.out.println(output);
+//
+//        } catch (Exception e) {
+//            ui.updateStatus("Error: " + e.getMessage());
+//            e.printStackTrace();
+//        }
+//    }
 
-        } catch (Exception e) {
-            System.err.println("Error writing to PLC: " + e.getMessage());
-            e.printStackTrace();
-        }
-    }
+//    public void writeToPlc(String ip, int rack, int slot, int db, int start, int offset, String type, Object value, Integer bitIndex) {
+//        try (S7Connector connector = S7ConnectorFactory.buildTCPConnector()
+//                .withHost(ip)
+//                .withRack(rack)
+//                .withSlot(slot)
+//                .build()) {
+//
+//            byte[] writeBuffer;
+//
+//            switch (type.toUpperCase()) {
+//                case "INT" -> {
+//                    writeBuffer = ByteBuffer.allocate(2).order(ByteOrder.BIG_ENDIAN).putShort((short) Integer.parseInt(value.toString())).array();
+//                }
+//                case "DINT" -> {
+//                    writeBuffer = ByteBuffer.allocate(4).order(ByteOrder.BIG_ENDIAN).putInt(Integer.parseInt(value.toString())).array();
+//                }
+//                case "REAL" -> {
+//                    writeBuffer = ByteBuffer.allocate(4).order(ByteOrder.BIG_ENDIAN).putFloat(Float.parseFloat(value.toString())).array();
+//                }
+//                case "LREAL" -> {
+//                    writeBuffer = ByteBuffer.allocate(8).order(ByteOrder.BIG_ENDIAN).putDouble(Double.parseDouble(value.toString())).array();
+//                }
+//                case "SINT", "BYTE" -> {
+//                    writeBuffer = new byte[]{(byte) Integer.parseInt(value.toString())};
+//                }
+//                case "BOOL" -> {
+//                    byte[] original = connector.read(DaveArea.DB, db, 1, offset);
+//                    byte b = original[0];
+//                    int mask = 1 << bitIndex;
+//                    boolean boolVal = Boolean.parseBoolean(value.toString());
+//                    if (boolVal) {
+//                        b |= mask;
+//                    } else {
+//                        b &= ~mask;
+//                    }
+//                    writeBuffer = new byte[]{b};
+//                }
+//                default -> throw new IllegalArgumentException("Unsupported type: " + type);
+//            }
+//
+//            connector.write(DaveArea.FLAGS, db, offset, writeBuffer);
+//            System.out.println("Write successful at offset " + offset + " with value: " + value);
+//
+//        } catch (Exception e) {
+//            System.err.println("Error writing to PLC: " + e.getMessage());
+//            e.printStackTrace();
+//        }
+//    }
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 //package com.example.plcswing;
 //
@@ -367,27 +532,6 @@ public class PlcReader {
 //
 //
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 //package com.example.plcswing;
 //
 //import java.nio.ByteBuffer;
@@ -558,32 +702,6 @@ public class PlcReader {
 //}
 //
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 //package com.example.plcswing;
 //
 //import com.github.s7connector.api.DaveArea;
@@ -657,13 +775,6 @@ public class PlcReader {
 //    }
 //}
 
-
-
-
-
-
-
-
 //package com.example.plcswing;
 //
 //import com.github.s7connector.api.DaveArea;
@@ -715,19 +826,6 @@ public class PlcReader {
 //}
 //
 //
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 //
 //
