@@ -2,6 +2,7 @@
 package com.example.plcswing.controller;
 
 import com.example.plcswing.database.DatabaseManager;
+
 import com.example.plcswing.model.PlcDataField;
 import com.example.plcswing.ui.PlcMonitorUI;
 import com.github.s7connector.api.DaveArea;
@@ -65,7 +66,7 @@ public class PlcReader {
 	}
 
 	public PlcReader() {
-		loadFieldsFromCSV("plc_field_map.csv");
+		loadFieldsFromCSV("plc_mapping.csv");
 	}
 
 //    private void loadFieldsFromCSV(String filePath) {
@@ -88,34 +89,74 @@ public class PlcReader {
 	private void loadFieldsFromCSV(String filePath) {
 	    try (BufferedReader reader = new BufferedReader(new FileReader(filePath))) {
 	        String line;
+	        boolean firstLine = true;
 	        while ((line = reader.readLine()) != null) {
-	            if (line.trim().isEmpty() || line.startsWith("#") || line.startsWith("Area") || line.startsWith("Offset")) {
-	                // Skip header or comment lines
-	                continue;
-	            }
-
+	            if (firstLine) {firstLine = false; continue;} // Skip header
+	            if (line.trim().isEmpty()) continue;
 	            String[] parts = line.split(",");
-	            String area = parts[0].trim();
-
-	            // Optionally, also check if area is a valid area string (M, Q, I, DB)
-	            if (!area.equalsIgnoreCase("M") && !area.equalsIgnoreCase("Q") && !area.equalsIgnoreCase("I") && !area.equalsIgnoreCase("DB")) {
-	                // Skip invalid lines that might be headers or malformed
-	                continue;
-	            }
-
-	            int offset = Integer.parseInt(parts[1].trim());
+	            if (parts.length < 3) continue;
+	            String name = parts[0].trim();
+	            String address = parts[1].trim();
 	            String type = parts[2].trim();
-	            int bitIndex = parts.length > 3 && !parts[3].trim().isEmpty() ? Integer.parseInt(parts[3].trim()) : -1;
-	            int dbNum = (area.equalsIgnoreCase("DB") && parts.length > 4 && !parts[4].trim().isEmpty()) ? Integer.parseInt(parts[4].trim()) : 0;
-
-	            fieldMap.add(new PlcDataField(area, offset, type, bitIndex, dbNum));
+	            PlcDataField field = parseAddressToPlcDataField(address, type);
+	            if (field != null) fieldMap.add(field);
 	        }
 	    } catch (Exception e) {
 	        e.printStackTrace();
 	        System.err.println("Failed to load CSV: " + e.getMessage());
 	    }
 	}
-
+	private PlcDataField parseAddressToPlcDataField(String address, String type) {
+	    address = address.toUpperCase();
+	    try {
+	        if (address.startsWith("I") || address.startsWith("M") || address.startsWith("Q")) {
+	            String area = address.substring(0, 1);
+	            if(address.length() > 2 && address.charAt(1) == 'W') {
+	                int offset = Integer.parseInt(address.substring(2));
+	                return new PlcDataField(area, offset, type, -1, 0);
+	            } else if(address.length() > 2 && address.charAt(1) == 'D') { 
+	                int offset = Integer.parseInt(address.substring(2));
+	                return new PlcDataField(area, offset, type, -1, 0);
+	            } else if(address.length() > 2 && address.charAt(1) == 'B') { 
+	                int offset = Integer.parseInt(address.substring(2));
+	                return new PlcDataField(area, offset, type, -1, 0);
+	            } else if(address.contains(".")) { 
+	                String[] split = address.substring(1).split("\\.");
+	                int byteOffset = Integer.parseInt(split[0]);
+	                int bitIndex = Integer.parseInt(split[1]);
+	                return new PlcDataField(area, byteOffset, type, bitIndex, 0);
+	            } else if(address.length()>1) { 
+	                int offset = Integer.parseInt(address.substring(1));
+	                return new PlcDataField(area, offset, type, -1, 0);
+	            }
+	        }
+	        else if (address.startsWith("DB")) {
+	            String dbInfo = address.substring(2);
+	            int dbNumEndIdx = dbInfo.indexOf(".");
+	            int dbNumber = Integer.parseInt(dbInfo.substring(0, dbNumEndIdx));
+	            String rest = dbInfo.substring(dbNumEndIdx+1);
+	            if (rest.startsWith("DBX")) { // Bit in DB
+	                String bitAddr = rest.substring(3); // e.g. "0.0"
+	                String[] split = bitAddr.split("\\.");
+	                int byteOffset = Integer.parseInt(split[0]);
+	                int bitIndex = Integer.parseInt(split[1]);
+	                return new PlcDataField("DB", byteOffset, type, bitIndex, dbNumber);
+	            } else if (rest.startsWith("DBW")) { // Word in DB
+	                int offset = Integer.parseInt(rest.substring(3));
+	                return new PlcDataField("DB", offset, type, -1, dbNumber);
+	            } else if (rest.startsWith("DBD")) { // DINT/REAL in DB
+	                int offset = Integer.parseInt(rest.substring(3));
+	                return new PlcDataField("DB", offset, type, -1, dbNumber);
+	            } else if (rest.startsWith("DBB")) { // Byte in DB
+	                int offset = Integer.parseInt(rest.substring(3));
+	                return new PlcDataField("DB", offset, type, -1, dbNumber);
+	            }
+	        }
+	    } catch (Exception e) {
+	        System.err.println("Could not parse address: "+address);
+	    }
+	    return null;
+	}
 
 	private DaveArea mapArea(String areaStr) {
 		return switch (areaStr.toUpperCase()) {
@@ -246,6 +287,52 @@ public class PlcReader {
 		}
 	}
 
+}
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
+	
 //    public void readOnce(String ip, int rack, int slot, int db, int start, PlcMonitorUI ui) {
 //
 //        try (S7Connector connector = USE_SIMULATION ? null :
@@ -360,7 +447,7 @@ public class PlcReader {
 //            e.printStackTrace();
 //        }
 //    }
-}
+
 
 //package com.example.plcswing;
 //

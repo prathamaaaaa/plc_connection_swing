@@ -1,6 +1,6 @@
 package com.example.plcswing.model;
 public class PlcDataField {
-    public String area;  // M, Q, I, DB
+    public String area;
     public int offset;
     public String type;
     public int bitIndex;
